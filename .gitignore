@@ -1,0 +1,52 @@
+# --- OS / Editor ---
+.DS_Store
+Thumbs.db
+
+.vscode/
+.idea/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Virtualenv ---
+.venv/
+venv/
+env/
+
+# --- Packaging / Build artifacts ---
+dist/
+build/
+*.egg-info/
+
+# Lambda zip artifacts (手元で作るzipはGit管理しない)
+*.zip
+
+# --- Logs ---
+*.log
+
+# --- Environment / Secrets (誤ってコミットしやすいので除外) ---
+.env
+.env.*
+*.pem
+*.key
+
+# --- Node (もしdocs生成やツールで使った場合) ---
+node_modules/
+
+# --- AWS / CloudFormation / SAM / CDK (使う場合に備えて) ---
+cdk.out/
+.aws-sam/
+samconfig.toml
+
+# --- Mac mount / temp ---
+*.swp
+*~

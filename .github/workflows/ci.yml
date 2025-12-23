@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master", "dev"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install tools
+        run: |
+          python -m pip install --upgrade pip
+          # Lint / Test / CloudFormation lint
+          pip install ruff pytest cfn-lint
+
+          # プロジェクト固有の依存がある場合だけ入れる（なければスキップ）
+          if [ -f src/requirements.txt ]; then
+            pip install -r src/requirements.txt
+          fi
+
+      - name: Lint (ruff)
+        run: |
+          # Pythonコードの静的チェック
+          ruff check src
+
+      - name: Syntax check (compileall)
+        run: |
+          # 実行時に死ぬ構文エラーを早期検知
+          python -m compileall src
+
+      - name: CloudFormation template lint (cfn-lint)
+        run: |
+          # template.yml / template.yaml のどちらでもOK
+          if [ -f template.yml ]; then
+            cfn-lint template.yml
+          elif [ -f template.yaml ]; then
+            cfn-lint template.yaml
+          else
+            echo "No template.yml/template.yaml found. Skip cfn-lint."
+          fi
+
+      - name: Unit tests (pytest)
+        run: |
+          # tests/ がある時だけ実行（ないならスキップ）
+          if [ -d tests ]; then
+            pytest -q
+          else
+            echo "No tests/ directory found. Skip pytest."
+          fi

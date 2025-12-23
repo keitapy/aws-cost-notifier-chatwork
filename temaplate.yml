@@ -1,0 +1,286 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  AWS Cost Notifier to Chatwork.
+  Scheduled by EventBridge, collects yesterday's cost (total + by service) via Cost Explorer,
+  then posts to Chatwork. Secrets are stored in SSM Parameter Store.
+
+# ------------------------------------------------------------
+# Parameters: デプロイ時に外から渡せる「入力値」を定義する場所
+# - 例）S3のzipの場所、スケジュール、SSMパラメータのパス など
+# - template内の !Ref で参照して使う
+# - 説明文(Description)は補足。
+# ------------------------------------------------------------
+Parameters:
+  ProjectName:
+    Type: String
+    Default: cost-notifier
+    Description: Prefix for resource names
+
+  # Lambdaコード(zip)を置いたS3のバケット名
+  CodeS3Bucket:
+    Type: String
+    Description: S3 bucket name where Lambda deployment package (zip) is stored
+
+  # Lambdaコード(zip)のS3キー（パス）
+  CodeS3Key:
+    Type: String
+    Description: S3 key of Lambda deployment package (zip)
+
+  # Lambdaのハンドラ（例: src/app.py に lambda_handler があるなら app.lambda_handler）
+  LambdaHandler:
+    Type: String
+    Default: app.lambda_handler
+    Description: Lambda handler (e.g., app.lambda_handler)
+
+  # Lambdaのランタイム（Pythonのバージョン）
+  LambdaRuntime:
+    Type: String
+    Default: python3.12
+    AllowedValues:
+      - python3.10
+      - python3.11
+      - python3.12
+    Description: Lambda runtime
+
+  # Lambdaのタイムアウト（秒）
+  LambdaTimeout:
+    Type: Number
+    Default: 60
+    MinValue: 1
+    MaxValue: 900
+    Description: Lambda timeout (seconds)
+
+  # Lambdaのメモリ（MB）
+  LambdaMemorySize:
+    Type: Number
+    Default: 256
+    MinValue: 128
+    MaxValue: 10240
+    Description: Lambda memory size (MB)
+
+  # CloudWatch Logsのログ保持期間（日）
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues:
+      - 1
+      - 3
+      - 5
+      - 7
+      - 14
+      - 30
+      - 60
+      - 90
+      - 120
+      - 150
+      - 180
+      - 365
+      - 400
+      - 545
+      - 731
+      - 1827
+      - 3653
+    Description: CloudWatch Logs retention days
+
+  # EventBridgeのスケジュール（UTCで指定）
+  # 09:00 JST = 00:00 UTC なので、毎日9時JST実行なら cron(0 0 * * ? *) が基本
+  ScheduleExpression:
+    Type: String
+    Default: "cron(0 0 * * ? *)"
+    Description: >
+      EventBridge schedule in UTC. 09:00 JST = 00:00 UTC.
+      Example: cron(0 0 * * ? *)
+
+  # Cost Explorerで取得するコスト指標
+  # - UnblendedCost: いわゆる一般的な「そのままのコスト」扱いが多い
+  # - AmortizedCost: RI/SavingsPlans等を期間按分した見方
+  CostMetric:
+    Type: String
+    Default: UnblendedCost
+    AllowedValues:
+      - UnblendedCost
+      - AmortizedCost
+      - BlendedCost
+      - NetUnblendedCost
+      - NetAmortizedCost
+    Description: Cost metric used in Cost Explorer
+
+  # サービス別内訳を何件表示するか（上位N件）
+  TopServices:
+    Type: Number
+    Default: 15
+    MinValue: 1
+    MaxValue: 100
+    Description: Number of services to show in the message (top N)
+
+  # Lambda側で期間計算・表示に使うタイムゾーン
+  Timezone:
+    Type: String
+    Default: Asia/Tokyo
+    Description: Timezone string for display/period calculation in Lambda
+
+  # 通知メッセージ上の通貨ラベル（基本はJPY想定）
+  Currency:
+    Type: String
+    Default: JPY
+    AllowedValues:
+      - JPY
+      - USD
+    Description: Currency label for message output (JPY recommended)
+
+  # Chatwork API Token を格納したSSM Parameter Storeのパス（SecureString推奨）
+  SsmChatworkTokenPath:
+    Type: String
+    Default: /cost-notifier/chatwork/token
+    Description: SSM parameter path (SecureString) for Chatwork API token
+
+  # Chatworkの送信先ルームIDを格納したSSM Parameter Storeのパス
+  SsmChatworkRoomIdPath:
+    Type: String
+    Default: /cost-notifier/chatwork/room_id
+    Description: SSM parameter path (String) for Chatwork room id
+
+  # USD->JPY換算レートを格納したSSM Parameter Storeのパス（固定レート運用想定）
+  SsmUsdJpyRatePath:
+    Type: String
+    Default: /cost-notifier/settings/usd_jpy_rate
+    Description: >
+      SSM parameter path (String) for USD/JPY conversion rate.
+      Used when Cost Explorer returns USD and you want to output JPY.
+
+# ------------------------------------------------------------
+# Resources: 実際にAWS上に作成されるリソース群
+# ------------------------------------------------------------
+Resources:
+  # 1) Lambdaが動くための実行ロール（IAM Role）
+  #    - 以下権限を付与
+  #    - LambdaがCost Explorerを呼ぶ
+  #    - SSMからToken/RoomID/Rateを取得する
+  #    - CloudWatch Logsにログ出力
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-lambda-role-${AWS::Region}"
+      # Lambdaサービスがこのロールを引き受ける（AssumeRole）ための信頼ポリシー
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub "${ProjectName}-lambda-policy"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Cost Explorer 呼び出し
+              - Effect: Allow
+                Action:
+                  - ce:GetCostAndUsage
+                Resource: "*"
+
+              # SSM Parameter Storeからパラメータ取得
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: "*"
+
+              # SecureString復号用（SSMがKMSを利用するため）
+              # ViaService条件で「このリージョンのSSM経由」を制約している
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+
+              # CloudWatch Logs 出力
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "*"
+
+  # 2) Lambda関数本体
+  #    - Code は S3上のzipを参照する（CloudFormationで直接コードを埋め込まない）
+  #    - Environment Variables に各種設定(SSMパス等)を渡す
+  CostNotifierFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-chatwork"
+      Runtime: !Ref LambdaRuntime
+      Handler: !Ref LambdaHandler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: !Ref LambdaTimeout
+      MemorySize: !Ref LambdaMemorySize
+      Code:
+        S3Bucket: !Ref CodeS3Bucket
+        S3Key: !Ref CodeS3Key
+      Environment:
+        Variables:
+          # SSM parameter paths（Lambdaが実行時にSSMから読み込む）
+          SSM_CHATWORK_TOKEN_PATH: !Ref SsmChatworkTokenPath
+          SSM_CHATWORK_ROOM_ID_PATH: !Ref SsmChatworkRoomIdPath
+          SSM_USD_JPY_RATE_PATH: !Ref SsmUsdJpyRatePath
+
+          # Settings（実装側で参照して、期間計算や表示を調整する）
+          TIMEZONE: !Ref Timezone
+          CURRENCY: !Ref Currency
+          COST_METRIC: !Ref CostMetric
+          TOP_SERVICES: !Ref TopServices
+
+  # 3) CloudWatch Logsのロググループ
+  #    - /aws/lambda/<関数名> を明示的に作成し、Retention(保持期間)を設定する
+  #    - 明示しないと「無期限」になりがちなので、運用上は作るのが定番
+  CostNotifierLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${CostNotifierFunction}"
+      RetentionInDays: !Ref LogRetentionDays
+
+  # 4) EventBridgeのスケジュールルール
+  #    - cron式で毎日決まった時刻にLambdaを起動する
+  DailyScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${ProjectName}-daily-0900jst"
+      Description: "Invoke Lambda daily at 09:00 JST (00:00 UTC)"
+      ScheduleExpression: !Ref ScheduleExpression
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt CostNotifierFunction.Arn
+          Id: CostNotifierFunctionTarget
+
+  # 5) EventBridgeがLambdaを呼べるようにする許可（リソースベースポリシー）
+  #    - これが無いと、ルールは作れてもLambda Invoke が拒否される
+  PermissionForEventsToInvokeLambda:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CostNotifierFunction
+      Action: "lambda:InvokeFunction"
+      Principal: "events.amazonaws.com"
+      SourceArn: !GetAtt DailyScheduleRule.Arn
+
+# ------------------------------------------------------------
+# Outputs: デプロイ後に表示される「控え」情報
+# - コンソールやCLIの結果で確認しやすいように出しておく
+# ------------------------------------------------------------
+Outputs:
+  LambdaFunctionName:
+    Description: Lambda function name
+    Value: !Ref CostNotifierFunction
+
+  EventRuleName:
+    Description: EventBridge rule name
+    Value: !Ref DailyScheduleRule
+
+  LogGroupName:
+    Description: CloudWatch log group name
+    Value: !Ref CostNotifierLogGroup

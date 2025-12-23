@@ -1,0 +1,66 @@
+[
+  {
+    "ParameterKey": "ProjectName",
+    "ParameterValue": "cost-notifier"
+  },
+  {
+    "ParameterKey": "CodeS3Bucket",
+    "ParameterValue": "EXAMPLE_BUCKET_NAME"
+  },
+  {
+    "ParameterKey": "CodeS3Key",
+    "ParameterValue": "lambda/cost-notifier-chatwork.zip"
+  },
+  {
+    "ParameterKey": "LambdaHandler",
+    "ParameterValue": "app.lambda_handler"
+  },
+  {
+    "ParameterKey": "LambdaRuntime",
+    "ParameterValue": "python3.12"
+  },
+  {
+    "ParameterKey": "LambdaTimeout",
+    "ParameterValue": "60"
+  },
+  {
+    "ParameterKey": "LambdaMemorySize",
+    "ParameterValue": "256"
+  },
+  {
+    "ParameterKey": "LogRetentionDays",
+    "ParameterValue": "30"
+  },
+  {
+    "ParameterKey": "ScheduleExpression",
+    "ParameterValue": "cron(0 0 * * ? *)"
+  },
+  {
+    "ParameterKey": "CostMetric",
+    "ParameterValue": "UnblendedCost"
+  },
+  {
+    "ParameterKey": "TopServices",
+    "ParameterValue": "15"
+  },
+  {
+    "ParameterKey": "Timezone",
+    "ParameterValue": "Asia/Tokyo"
+  },
+  {
+    "ParameterKey": "Currency",
+    "ParameterValue": "JPY"
+  },
+  {
+    "ParameterKey": "SsmChatworkTokenPath",
+    "ParameterValue": "/cost-notifier/chatwork/token"
+  },
+  {
+    "ParameterKey": "SsmChatworkRoomIdPath",
+    "ParameterValue": "/cost-notifier/chatwork/room_id"
+  },
+  {
+    "ParameterKey": "SsmUsdJpyRatePath",
+    "ParameterValue": "/cost-notifier/settings/usd_jpy_rate"
+  }
+]
