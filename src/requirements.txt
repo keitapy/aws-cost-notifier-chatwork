@@ -1,0 +1,2 @@
+# Optional dependencies for local dev / CI
+# (No external dependencies required by default)
